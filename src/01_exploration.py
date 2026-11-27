@@ -613,3 +613,131 @@ print("\nDossier des rapports :")
 print(SORTIE)
 
 print("\n========== EXPLORATION TERMINEE ==========")
+
+
+
+
+
+
+
+
+
+
+
+
+# ============================================================
+# 12. DETECTION DES VALEURS ABERRANTES ET ANOMALIES METIER
+# ============================================================
+
+print("\n========== VALEURS ABERRANTES ET ANOMALIES METIER ==========")
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+DOSSIER_FIGURES = BASE_DIR / "docs" / "figures"
+DOSSIER_FIGURES.mkdir(parents=True, exist_ok=True)
+
+rapport_aberrants = []
+
+# --- A. Anomalies sur les Usagers (Âge et Gravité) ---
+if "an_nais" in usagers.columns:
+    an_nais_clean = pd.to_numeric(usagers["an_nais"].replace(["-1", "-1.0"], pd.NA), errors="coerce")
+    ages = 2025 - an_nais_clean
+    
+    age_negatif = int((ages < 0).sum())
+    age_trop_eleve = int((ages > 105).sum())
+    
+    print(f"Usagers - Âges négatifs (< 0 ans) : {age_negatif}")
+    print(f"Usagers - Âges aberrants (> 105 ans) : {age_trop_eleve}")
+    
+    rapport_aberrants.extend([
+        {"table": "Usagers", "type_anomalie": "Age negatif (< 0 ans)", "nombre": age_negatif},
+        {"table": "Usagers", "type_anomalie": "Age aberrant (> 105 ans)", "nombre": age_trop_eleve}
+    ])
+
+if "grav" in usagers.columns:
+    grav_num = pd.to_numeric(usagers["grav"].replace(["-1", "-1.0"], pd.NA), errors="coerce")
+    grav_invalide = int((~grav_num.isin([1, 2, 3, 4]) & grav_num.notna()).sum())
+    print(f"Usagers - Code gravité hors nomenclature [1-4] : {grav_invalide}")
+    rapport_aberrants.append({"table": "Usagers", "type_anomalie": "Gravite hors nomenclature", "nombre": grav_invalide})
+
+# --- B. Anomalies sur les Lieux (Vitesse Maximale Autorisée vma) ---
+if "vma" in lieux.columns:
+    vma_num = pd.to_numeric(lieux["vma"].replace(["-1", "-1.0"], pd.NA), errors="coerce")
+    vma_negative = int((vma_num < 0).sum())
+    vma_excessive = int((vma_num > 150).sum())
+    
+    print(f"Lieux - VMA négative (< 0 km/h) : {vma_negative}")
+    print(f"Lieux - VMA excessive (> 150 km/h) : {vma_excessive}")
+    
+    rapport_aberrants.extend([
+        {"table": "Lieux", "type_anomalie": "VMA negative", "nombre": vma_negative},
+        {"table": "Lieux", "type_anomalie": "VMA > 150 km/h", "nombre": vma_excessive}
+    ])
+
+# --- C. Anomalies sur Caractéristiques (Coordonnées GPS) ---
+if "lat" in caract.columns and "long" in caract.columns:
+    lat_clean = pd.to_numeric(caract["lat"].str.replace(",", "."), errors="coerce")
+    long_clean = pd.to_numeric(caract["long"].str.replace(",", "."), errors="coerce")
+    gps_zero = int(((lat_clean == 0) & (long_clean == 0)).sum())
+    
+    print(f"Caractéristiques - Coordonnées GPS à (0, 0) : {gps_zero}")
+    rapport_aberrants.append({"table": "Caracteristiques", "type_anomalie": "GPS nul (0, 0)", "nombre": gps_zero})
+
+pd.DataFrame(rapport_aberrants).to_csv(
+    SORTIE / "rapport_valeurs_aberrantes.csv",
+    sep=";",
+    index=False,
+    encoding="utf-8-sig"
+)
+
+
+# ============================================================
+# 13. GENERATION DES GRAPHIQUES DE DIAGNOSTIC
+# ============================================================
+
+print("\n========== GENERATION DES GRAPHIQUES DE QUALITE ==========")
+
+sns.set_theme(style="whitegrid")
+
+# Graphique 1 : Taux d'incomplétude des 15 variables les plus impactées
+df_manquants_all = pd.DataFrame(rapport_manquants)
+top_manquants = df_manquants_all.sort_values(by="pourcentage_manquants", ascending=False).head(15)
+
+if not top_manquants.empty:
+    plt.figure(figsize=(10, 6))
+    sns.barplot(
+        data=top_manquants,
+        y="colonne",
+        x="pourcentage_manquants",
+        hue="table",
+        dodge=False,
+        palette="Reds_r"
+    )
+    plt.title("Top 15 des variables les plus incomplètes (NaN / Vides)", fontsize=13, fontweight="bold")
+    plt.xlabel("Pourcentage de valeurs manquantes (%)")
+    plt.ylabel("Variable")
+    plt.tight_layout()
+    plt.savefig(DOSSIER_FIGURES / "diagnostic_valeurs_manquantes.png", dpi=300)
+    plt.close()
+    print("✓ Graphique sauvegardé : docs/figures/diagnostic_valeurs_manquantes.png")
+
+# Graphique 2 : Synthèse des anomalies métier détectées
+df_anom_fig = pd.DataFrame(rapport_aberrants)
+if not df_anom_fig.empty:
+    plt.figure(figsize=(9, 5))
+    sns.barplot(
+        data=df_anom_fig,
+        y="type_anomalie",
+        x="nombre",
+        palette="Oranges_r"
+    )
+    plt.title("Synthèse des valeurs aberrantes et incohérences détectées", fontsize=13, fontweight="bold")
+    plt.xlabel("Nombre d'occurrences")
+    plt.ylabel("Type d'anomalie")
+    plt.tight_layout()
+    plt.savefig(DOSSIER_FIGURES / "diagnostic_valeurs_aberrantes.png", dpi=300)
+    plt.close()
+    print("✓ Graphique sauvegardé : docs/figures/diagnostic_valeurs_aberrantes.png")
+
+print("\n========== AUDIT COMPLET ET VISUALISATIONS VALIDEES ==========")
