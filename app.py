@@ -1,10 +1,9 @@
-import json
-import re
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-import ollama
 from pathlib import Path
+
+from agent_ia import preparer, repondre   # agent_ia.py doit être à côté de app.py
 
 # =============================================================================
 # 1. CONFIGURATION DE LA PAGE
@@ -42,6 +41,13 @@ if donnees is None:
     st.error("⚠️ Fichier introuvable : data/processed/baac_clean.csv")
     st.stop()
 
+
+@st.cache_data
+def base_agent():
+    """Table complète + colonnes dérivées (gravité en texte, tranche d'âge) pour l'agent."""
+    return preparer(donnees)
+
+
 # Sélecteur d'années (barre latérale)
 annees_dispo = sorted(int(a) for a in donnees["annee_fichier"].unique())
 st.sidebar.header("Filtres")
@@ -68,7 +74,7 @@ COULEURS_GRAV = {"Indemne": "#2ecc71", "Léger": "#f39c12",
 # =============================================================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "📊 1. Tableau de bord & Graphiques",
-    "🤖 2. Discuter & Générer des Graphiques avec l'IA",
+    "🤖 2. Agent IA : questions & graphiques",
     "📑 3. Rapport d'analyse officiel",
     "📈 4. Comparaison entre années"
 ])
@@ -123,95 +129,34 @@ with tab1:
                             title="Usagers tués par année"), use_container_width=True)
 
 # =============================================================
-# ONGLET 2 : CHAT & GÉNÉRATION DE GRAPHIQUES (version sécurisée)
+# ONGLET 2 : AGENT IA (Ollama comprend, Python calcule, Plotly trace)
 # =============================================================
 with tab2:
-    st.header("Discuter ou demander un graphique à l'IA")
-    st.caption("Mode texte : l'IA répond avec les chiffres calculés. "
-               "Mode graphique : cochez la case. Vérifiez les chiffres avec l'onglet 4.")
-
-    MODELE = "llama3.2:3b"   # essayez "llama3.1:8b" si votre RAM le permet
-    COLS_OK = ["grav_label", "age", "secu1", "annee_fichier", "catu", "catv",
-               "lum", "atm", "vma", "heure", "mois", "tue", "grave"]
-
-    def construire_figure(spec, df):
-        t, x = spec.get("type"), spec.get("x")
-        y, c = spec.get("y"), spec.get("color")
-        if x not in COLS_OK:
-            raise ValueError(f"colonne x non autorisée : {x}")
-        y = y if y in COLS_OK else None
-        c = c if c in COLS_OK else None
-        d = df.dropna(subset=[x])
-        if t == "histogram":
-            return px.histogram(d, x=x, y=y, color=c,
-                                histfunc="sum" if y else "count",
-                                title=spec.get("titre", "Histogramme"))
-        if t == "pie":
-            return px.pie(d, names=x, hole=0.4, title=spec.get("titre", "Répartition"))
-        if t == "box":
-            return px.box(d, x=c or x, y=y or "age", title=spec.get("titre", "Boxplot"))
-        raise ValueError(f"type non autorisé : {t}")
-
-    question_user = st.text_input(
-        "Votre demande :",
-        placeholder="Ex : Quelle année a eu le plus de tués ?"
+    st.header("🤖 Agent IA : posez n'importe quelle question")
+    st.caption("Ollama comprend la question, Python calcule les chiffres, "
+               "le graphique est choisi selon la demande. "
+               "Les années citées dans la question priment sur la barre latérale.")
+    st.markdown(
+        "*Exemples : `Quelle année a eu le plus de tués ?` · `Camembert de la gravité` · "
+        "`Part de graves selon l'heure` · `Usagers par tranche d'âge et par gravité` · "
+        "`Compare les tués en 2021 et 2024`*"
     )
-    veut_graphique = st.checkbox("📊 Générer un graphique")
 
-    if st.button("🚀 Demander à l'IA") and question_user:
-        # Tableau par année : TOUTES les années (indépendant du filtre latéral).
-        # Si la question cite des années (ex. 2021 et 2024), on ne garde que celles-là.
-        faits = (donnees.groupby("annee_fichier")
-                 .agg(usagers=("num_acc", "size"), tues=("tue", "sum"),
-                      part_graves=("grave", "mean"))
-                 .round(3).reset_index())
-        annees_q = [int(a) for a in re.findall(r"\b202[0-5]\b", question_user)]
-        if annees_q:
-            faits = faits[faits["annee_fichier"].isin(annees_q)]
-        faits_annee = faits.to_string(index=False)
+    question = st.text_input("Votre question :")
 
-        tranches = pd.cut(usagers["age"], [-1, 14, 17, 24, 44, 64, 120],
-                          labels=["0-14", "15-17", "18-24", "25-44", "45-64", "65+"])
-        faits_age = (usagers.groupby(tranches, observed=True)
-                     .agg(usagers=("num_acc", "size"), tues=("tue", "sum"),
-                          part_graves=("grave", "mean")).round(3).to_string())
-
-        with st.spinner("🧠 Ollama réfléchit..."):
+    if st.button("🚀 Demander à l'agent") and question:
+        with st.spinner("🧠 L'agent réfléchit..."):
             try:
-                if veut_graphique:
-                    prompt = (
-                        f"Demande : {question_user}\n\n"
-                        "Réponds UNIQUEMENT par un JSON de la forme "
-                        '{"type": "histogram|pie|box", "x": "colonne", '
-                        '"y": "colonne ou null", "color": "colonne ou null", "titre": "titre"}.\n'
-                        f"Colonnes possibles : {COLS_OK}.\n"
-                        "Pour compter des tués par année : type histogram, x annee_fichier, y tue.\n"
-                        "Pour une répartition de la gravité : type pie, x grav_label."
-                    )
-                    rep = ollama.chat(model=MODELE, format="json",
-                                      messages=[{"role": "user", "content": prompt}],
-                                      options={"temperature": 0})
-                    spec = json.loads(rep["message"]["content"])
-                    st.plotly_chart(construire_figure(spec, usagers),
-                                    use_container_width=True)
-                    with st.expander("Spécification générée"):
-                        st.json(spec)
-                else:
-                    prompt = (
-                        f"Question : {question_user}\n\n"
-                        f"Chiffres exacts par année (colonnes : année, usagers, tués, "
-                        f"part de graves) :\n{faits_annee}\n\n"
-                        f"Par tranche d'âge (période sélectionnée) :\n{faits_age}\n\n"
-                        "Réponds en français, en 3 phrases maximum, sans code. "
-                        "Utilise uniquement ces chiffres. Si l'information manque, dis-le."
-                    )
-                    rep = ollama.chat(model=MODELE,
-                                      messages=[{"role": "user", "content": prompt}],
-                                      options={"temperature": 0})
-                    st.subheader("📝 Réponse")
-                    st.write(rep["message"]["content"])
+                res = repondre(question, base_agent(), annees_choisies)
+                st.subheader("📝 Réponse")
+                st.write(res["texte"])
+                st.plotly_chart(res["fig"], use_container_width=True)
+                with st.expander("Tableau calculé"):
+                    st.dataframe(res["table"], hide_index=True)
+                with st.expander("Comment l'agent a compris la question"):
+                    st.json(res["spec"])
             except Exception as e:
-                st.error(f"❌ Erreur : {e}. Vérifiez qu'Ollama tourne et reformulez la demande.")
+                st.error(f"❌ {e}")
 
 # =============================================================
 # ONGLET 3 : RAPPORT
